@@ -147,5 +147,11 @@ func TestManualTRC20ReconciliationRejectsWrongAddressAmountAndReuse(t *testing.T
 	if _, err := RecordTRC20Transfer(ctx, db, "sqlite", wrongAmount); err != nil { t.Fatal(err) }
 	if err := ReconcileTRC20Transfer(ctx, db, "sqlite", wrongAmount.TransactionID, "TReceive", first.ID, ""); err == nil { t.Fatal("wrong amount must be rejected") }
 	if err := ReconcileTRC20Transfer(ctx, db, "sqlite", valid.TransactionID, "TReceive", first.ID, ""); err != nil { t.Fatal(err) }
+	if err := ClassifyTRC20Transfer(ctx, db, "sqlite", valid.TransactionID, "unmatched", "", "scanner retry"); err == nil {
+		t.Fatal("a matched transfer must not be downgraded by a later classification pass")
+	}
+	if status, err := GetTRC20TransferStatus(ctx, db, "sqlite", valid.TransactionID); err != nil || status != "matched" {
+		t.Fatalf("matched transfer status changed after classification retry: status=%q err=%v", status, err)
+	}
 	if err := ReconcileTRC20Transfer(ctx, db, "sqlite", valid.TransactionID, "TReceive", second.ID, ""); err == nil { t.Fatal("a matched transaction cannot be reused for another order") }
 }
