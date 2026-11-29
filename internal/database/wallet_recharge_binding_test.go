@@ -139,3 +139,38 @@ func TestFindExpiredWalletRechargeMatchesTransferBeforeExpiryWhenScannedLate(t *
 		t.Fatalf("pre-creation transfer lookup error = %v; want sql.ErrNoRows", err)
 	}
 }
+
+
+func TestFlagExpiredPendingWalletRechargeTransferHandlesExpiryWorkerRace(t *testing.T) {
+	ctx := context.Background()
+	db, recharge := setupWalletRechargeTest(t)
+	defer db.Close()
+	transactionID := "4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	recordRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic)
+
+	now := time.Now().UTC()
+	createdAt := now.Add(-2 * time.Hour)
+	expiresAt := now.Add(-time.Hour)
+	if _, err := db.ExecContext(ctx, "UPDATE wallet_recharges SET created_at=?, expires_at=? WHERE id=?",
+		createdAt.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano), recharge.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	note := "expired invoice requires manual credit review"
+	if err := FlagExpiredPendingWalletRechargeTransfer(ctx, db, "sqlite", recharge.ID, transactionID, note); err != nil {
+		t.Fatalf("flag expired pending recharge transfer: %v", err)
+	}
+	var rechargeStatus, transferStatus, linkedRechargeID, reconciliationNote string
+	if err := db.QueryRowContext(ctx, "SELECT status FROM wallet_recharges WHERE id=?", recharge.ID).Scan(&rechargeStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT status, COALESCE(wallet_recharge_id,''), reconciliation_note FROM payment_transactions WHERE transaction_id=?", transactionID).Scan(&transferStatus, &linkedRechargeID, &reconciliationNote); err != nil {
+		t.Fatal(err)
+	}
+	if rechargeStatus != "expired" || transferStatus != "reconciliation_required" || linkedRechargeID != recharge.ID || reconciliationNote != note {
+		t.Fatalf("recharge=%q transfer=%q linked=%q note=%q; want expired, reconciliation_required, linked recharge and note", rechargeStatus, transferStatus, linkedRechargeID, reconciliationNote)
+	}
+	if balance, err := GetTelegramWalletBalance(ctx, db, "sqlite", "user-1"); err != nil || balance != 0 {
+		t.Fatalf("manual-review transfer credited wallet: balance=%d err=%v", balance, err)
+	}
+}
