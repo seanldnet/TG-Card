@@ -94,6 +94,10 @@ func createOrderWithPromotion(ctx context.Context, db *sql.DB, driver, botID, te
 	needsKeys := deliveryType == "card" || deliveryType == "file_card"
 	if !needsKeys && quantity != 1 { return Order{}, fmt.Errorf("该交付方式每笔订单仅支持购买 1 件") }
 	if price <= 0 { return Order{}, fmt.Errorf("product price must be greater than zero") }
+	// Keep the database checkout boundary aligned with the admin API limit.
+	// This also guarantees subsequent percentage and six-decimal invoice arithmetic
+	// cannot overflow int64, even if a product row was written outside the API.
+	if price > 9_000_000_000_000 { return Order{}, fmt.Errorf("product price exceeds the supported maximum") }
 	var tiers []orderDiscountTier
 	if err := json.Unmarshal([]byte(discountJSON), &tiers); err != nil { return Order{}, fmt.Errorf("商品折扣配置无效") }
 	discountPercent := 0
