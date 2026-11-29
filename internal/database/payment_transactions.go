@@ -198,3 +198,79 @@ func FlagTRC20RechargeTransfer(ctx context.Context,db *sql.DB,driver,transaction
 	q:="UPDATE payment_transactions SET status='reconciliation_required',order_id=NULL,wallet_recharge_id="+placeholder(driver,1)+",reconciliation_note="+placeholder(driver,2)+",updated_at="+placeholder(driver,3)+" WHERE provider="+placeholder(driver,4)+" AND transaction_id="+placeholder(driver,5)+" AND status='unmatched' AND order_id IS NULL AND wallet_recharge_id IS NULL"
 	res,err:=db.ExecContext(ctx,q,rechargeID,note,now,"trc20-usdt",transactionID);if err!=nil{return err};n,err:=res.RowsAffected();if err!=nil{return err};if n!=1{return fmt.Errorf("transaction state changed before recharge review flag")};return nil
 }
+
+
+// FlagExpiredPendingWalletRechargeTransfer atomically closes an expired recharge
+// and associates its unmatched chain transfer with the recharge for manual review.
+// It covers the race where the scanner sees a still-pending invoice after its
+// deadline but before the periodic expiry worker updates its status.
+func FlagExpiredPendingWalletRechargeTransfer(ctx context.Context, db *sql.DB, driver, rechargeID, transactionID, note string) error {
+	if rechargeID == "" || len(transactionID) != 64 {
+		return fmt.Errorf("invalid expired wallet recharge transfer")
+	}
+	if len(note) > 1000 {
+		note = note[:1000]
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
+	rechargeQuery := "SELECT payment_amount_atomic, status, expires_at FROM wallet_recharges WHERE id=" + placeholder(driver, 1)
+	if driver == "postgres" {
+		rechargeQuery += " FOR UPDATE"
+	}
+	var invoiceAmount int64
+	var rechargeStatus, expiresAt string
+	if err := tx.QueryRowContext(ctx, rechargeQuery, rechargeID).Scan(&invoiceAmount, &rechargeStatus, &expiresAt); err != nil {
+		return err
+	}
+	if rechargeStatus != "pending_payment" && rechargeStatus != "expired" {
+		return fmt.Errorf("wallet recharge is not eligible for expiry review")
+	}
+	expires, err := time.Parse(time.RFC3339Nano, expiresAt)
+	if err != nil {
+		return fmt.Errorf("parse wallet recharge expiry: %w", err)
+	}
+	if now.Before(expires) {
+		return fmt.Errorf("wallet recharge has not expired")
+	}
+
+	transferQuery := "SELECT status, COALESCE(order_id,''), COALESCE(wallet_recharge_id,''), amount_atomic FROM payment_transactions WHERE provider=" + placeholder(driver, 1) + " AND transaction_id=" + placeholder(driver, 2)
+	if driver == "postgres" {
+		transferQuery += " FOR UPDATE"
+	}
+	var transferStatus, orderID, linkedRechargeID string
+	var transferAmount int64
+	if err := tx.QueryRowContext(ctx, transferQuery, "trc20-usdt", transactionID).Scan(&transferStatus, &orderID, &linkedRechargeID, &transferAmount); err != nil {
+		return err
+	}
+	if transferStatus != "unmatched" || orderID != "" || linkedRechargeID != "" || transferAmount != invoiceAmount {
+		return fmt.Errorf("chain transfer is already assigned, not unmatched, or has a different invoice amount")
+	}
+
+	if rechargeStatus == "pending_payment" {
+		updateRecharge := "UPDATE wallet_recharges SET status='expired' WHERE id=" + placeholder(driver, 1) + " AND status='pending_payment'"
+		result, err := tx.ExecContext(ctx, updateRecharge, rechargeID)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			if err != nil { return err }
+			return fmt.Errorf("wallet recharge state changed before expiry review")
+		}
+	}
+	updateTransfer := "UPDATE payment_transactions SET status='reconciliation_required', order_id=NULL, wallet_recharge_id=" + placeholder(driver, 1) + ", reconciliation_note=" + placeholder(driver, 2) + ", updated_at=" + placeholder(driver, 3) + " WHERE provider=" + placeholder(driver, 4) + " AND transaction_id=" + placeholder(driver, 5) + " AND status='unmatched' AND order_id IS NULL AND wallet_recharge_id IS NULL AND amount_atomic=" + placeholder(driver, 6)
+	result, err := tx.ExecContext(ctx, updateTransfer, rechargeID, note, nowText, "trc20-usdt", transactionID, invoiceAmount)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		if err != nil { return err }
+		return fmt.Errorf("chain transfer state changed before recharge review")
+	}
+	return tx.Commit()
+}
