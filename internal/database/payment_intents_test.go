@@ -123,3 +123,37 @@ func TestPaymentSettingsPersistIndependentMerchantProviders(t *testing.T) {
 		t.Fatalf("GMPay Edge settings mismatch: got=%+v want=%+v", got, want)
 	}
 }
+
+func TestPaymentTradeIDUniquenessIsScopedToProvider(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, config.Config{DBDriver: "sqlite", DatabaseDSN: ":memory:"})
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
+	if err := Migrate(ctx, db, "sqlite"); err != nil { t.Fatal(err) }
+
+	product, err := CreateProduct(ctx, db, "sqlite", Product{Name: "Provider-scoped trade IDs", PriceMinor: 500, Currency: "USDT", DeliveryType: "text", DeliveryConfigJSON: "{}", Status: 1})
+	if err != nil { t.Fatal(err) }
+	firstOrder, err := CreateOrder(ctx, db, "sqlite", "provider-scope-bot", "buyer-one", "chat-one", product.ID, 20*time.Minute)
+	if err != nil { t.Fatal(err) }
+	secondOrder, err := CreateOrder(ctx, db, "sqlite", "provider-scope-bot", "buyer-two", "chat-two", product.ID, 20*time.Minute)
+	if err != nil { t.Fatal(err) }
+
+	if _, _, err := CreatePaymentIntentForProvider(ctx, db, "sqlite", firstOrder.ID, "epusdt"); err != nil { t.Fatal(err) }
+	if _, _, err := CreatePaymentIntentForProvider(ctx, db, "sqlite", secondOrder.ID, "gmpay_edge"); err != nil { t.Fatal(err) }
+
+	const sharedTradeID = "merchant-trade-123"
+	if err := UpdateEpusdtPaymentOrder(ctx, db, "sqlite", firstOrder.ID, sharedTradeID, "https://epusdt.example/pay/1", 0); err != nil {
+		t.Fatalf("Epusdt trade ID should be accepted: %v", err)
+	}
+	if err := UpdateEpusdtPaymentOrder(ctx, db, "sqlite", secondOrder.ID, sharedTradeID, "https://gmpay.example/pay/2", 0); err != nil {
+		t.Fatalf("the same trade ID from a different provider must be accepted: %v", err)
+	}
+
+	first, err := GetEpusdtPaymentIntentByOrderNo(ctx, db, "sqlite", firstOrder.OrderNo)
+	if err != nil { t.Fatal(err) }
+	second, err := GetEpusdtPaymentIntentByOrderNo(ctx, db, "sqlite", secondOrder.OrderNo)
+	if err != nil { t.Fatal(err) }
+	if first.ProviderTradeID != sharedTradeID || second.ProviderTradeID != sharedTradeID || first.Provider == second.Provider {
+		t.Fatalf("provider-scoped trade IDs were not preserved: first=%+v second=%+v", first, second)
+	}
+}
