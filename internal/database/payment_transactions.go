@@ -63,7 +63,7 @@ func ClassifyTRC20Transfer(ctx context.Context, db *sql.DB, driver, transactionI
 	}
 	if len(note) > 1000 { note = note[:1000] }
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	query := "UPDATE payment_transactions SET status="+placeholder(driver,1)+", order_id="+placeholder(driver,2)+", reconciliation_note="+placeholder(driver,3)+", updated_at="+placeholder(driver,4)+" WHERE provider="+placeholder(driver,5)+" AND transaction_id="+placeholder(driver,6)+" AND status IN ('unmatched','reconciliation_required')"
+	query := "UPDATE payment_transactions SET status="+placeholder(driver,1)+", order_id="+placeholder(driver,2)+", reconciliation_note="+placeholder(driver,3)+", updated_at="+placeholder(driver,4)+" WHERE provider="+placeholder(driver,5)+" AND transaction_id="+placeholder(driver,6)+" AND status IN ('unmatched','reconciliation_required') AND wallet_recharge_id IS NULL"
 	result, err := db.ExecContext(ctx, query, status, nullableString(orderID), note, now, "trc20-usdt", transactionID)
 	if err != nil { return err }
 	n, err := result.RowsAffected()
@@ -99,14 +99,15 @@ func ReconcileTRC20Transfer(ctx context.Context, db *sql.DB, driver, transaction
 	if err != nil { return err }
 	defer tx.Rollback()
 
-	transferQuery := "SELECT status, order_id, to_address, amount_atomic, token_decimals, block_timestamp_ms FROM payment_transactions WHERE provider=" + placeholder(driver,1) + " AND transaction_id=" + placeholder(driver,2)
+	transferQuery := "SELECT status, order_id, COALESCE(wallet_recharge_id,''), to_address, amount_atomic, token_decimals, block_timestamp_ms FROM payment_transactions WHERE provider=" + placeholder(driver,1) + " AND transaction_id=" + placeholder(driver,2)
 	if driver == "postgres" { transferQuery += " FOR UPDATE" }
 	var transferStatus string
-	var existingOrderID, toAddress sql.NullString
+	var existingOrderID, walletRechargeID, toAddress sql.NullString
 	var amountAtomic int64
 	var decimals int
 	var blockTimestampMS int64
-	if err := tx.QueryRowContext(ctx, transferQuery, "trc20-usdt", transactionID).Scan(&transferStatus,&existingOrderID,&toAddress,&amountAtomic,&decimals,&blockTimestampMS); err != nil { return err }
+	if err := tx.QueryRowContext(ctx, transferQuery, "trc20-usdt", transactionID).Scan(&transferStatus,&existingOrderID,&walletRechargeID,&toAddress,&amountAtomic,&decimals,&blockTimestampMS); err != nil { return err }
+	if walletRechargeID.Valid && walletRechargeID.String != "" { return fmt.Errorf("该链上交易已归属钱包充值单，不能关联到订单") }
 	if !toAddress.Valid || toAddress.String != expectedReceiveAddress { return fmt.Errorf("链上收款地址与当前后台配置不一致") }
 	if decimals != 6 || amountAtomic <= 0 { return fmt.Errorf("仅支持有效的六位精度 USDT TRC20 转账") }
 	if transferStatus == "matched" {
@@ -174,7 +175,7 @@ func ReconcileTRC20Transfer(ctx context.Context, db *sql.DB, driver, transaction
 		n, err := result.RowsAffected(); if err != nil { return err }; if n != 1 { return fmt.Errorf("订单支付状态已被其他操作修改") }
 	}
 
-	updateTransfer := "UPDATE payment_transactions SET status='matched', order_id=" + placeholder(driver,1) + ", reconciliation_note=" + placeholder(driver,2) + ", updated_at=" + placeholder(driver,3) + " WHERE provider=" + placeholder(driver,4) + " AND transaction_id=" + placeholder(driver,5) + " AND status IN ('unmatched','reconciliation_required')"
+	updateTransfer := "UPDATE payment_transactions SET status='matched', order_id=" + placeholder(driver,1) + ", reconciliation_note=" + placeholder(driver,2) + ", updated_at=" + placeholder(driver,3) + " WHERE provider=" + placeholder(driver,4) + " AND transaction_id=" + placeholder(driver,5) + " AND status IN ('unmatched','reconciliation_required') AND wallet_recharge_id IS NULL"
 	result, err := tx.ExecContext(ctx, updateTransfer, orderID, note, stamp, "trc20-usdt", transactionID)
 	if err != nil { return err }
 	n, err := result.RowsAffected(); if err != nil { return err }
@@ -186,14 +187,14 @@ func ClassifyTRC20RechargeTransfer(ctx context.Context,db *sql.DB,driver,transac
 	if len(transactionID)!=64||rechargeID==""{return fmt.Errorf("invalid wallet recharge transfer")}
 	if len(note)>1000{note=note[:1000]}
 	now:=time.Now().UTC().Format(time.RFC3339Nano)
-	q:="UPDATE payment_transactions SET status='matched',order_id=NULL,wallet_recharge_id="+placeholder(driver,1)+",reconciliation_note="+placeholder(driver,2)+",updated_at="+placeholder(driver,3)+" WHERE provider="+placeholder(driver,4)+" AND transaction_id="+placeholder(driver,5)+" AND status IN ('unmatched','reconciliation_required')"
-	res,err:=db.ExecContext(ctx,q,rechargeID,note,now,"trc20-usdt",transactionID);if err!=nil{return err};n,err:=res.RowsAffected();if err!=nil{return err};if n!=1{return fmt.Errorf("交易状态已被其他操作修改")};return nil
+	q:="UPDATE payment_transactions SET status='matched',order_id=NULL,wallet_recharge_id="+placeholder(driver,1)+",reconciliation_note="+placeholder(driver,2)+",updated_at="+placeholder(driver,3)+" WHERE provider="+placeholder(driver,4)+" AND transaction_id="+placeholder(driver,5)+" AND status IN ('unmatched','reconciliation_required') AND order_id IS NULL AND (wallet_recharge_id IS NULL OR wallet_recharge_id="+placeholder(driver,6)+")"
+	res,err:=db.ExecContext(ctx,q,rechargeID,note,now,"trc20-usdt",transactionID,rechargeID);if err!=nil{return err};n,err:=res.RowsAffected();if err!=nil{return err};if n!=1{return fmt.Errorf("交易状态已被其他操作修改")};return nil
 }
 
 func FlagTRC20RechargeTransfer(ctx context.Context,db *sql.DB,driver,transactionID,rechargeID,note string)error{
 	if len(transactionID)!=64||rechargeID==""{return fmt.Errorf("invalid expired wallet recharge transfer")}
 	if len(note)>1000{note=note[:1000]}
 	now:=time.Now().UTC().Format(time.RFC3339Nano)
-	q:="UPDATE payment_transactions SET status='reconciliation_required',order_id=NULL,wallet_recharge_id="+placeholder(driver,1)+",reconciliation_note="+placeholder(driver,2)+",updated_at="+placeholder(driver,3)+" WHERE provider="+placeholder(driver,4)+" AND transaction_id="+placeholder(driver,5)+" AND status='unmatched'"
+	q:="UPDATE payment_transactions SET status='reconciliation_required',order_id=NULL,wallet_recharge_id="+placeholder(driver,1)+",reconciliation_note="+placeholder(driver,2)+",updated_at="+placeholder(driver,3)+" WHERE provider="+placeholder(driver,4)+" AND transaction_id="+placeholder(driver,5)+" AND status='unmatched' AND order_id IS NULL AND wallet_recharge_id IS NULL"
 	res,err:=db.ExecContext(ctx,q,rechargeID,note,now,"trc20-usdt",transactionID);if err!=nil{return err};n,err:=res.RowsAffected();if err!=nil{return err};if n!=1{return fmt.Errorf("transaction state changed before recharge review flag")};return nil
 }

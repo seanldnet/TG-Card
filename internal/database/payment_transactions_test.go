@@ -155,3 +155,37 @@ func TestManualTRC20ReconciliationRejectsWrongAddressAmountAndReuse(t *testing.T
 	}
 	if err := ReconcileTRC20Transfer(ctx, db, "sqlite", valid.TransactionID, "TReceive", second.ID, ""); err == nil { t.Fatal("a matched transaction cannot be reused for another order") }
 }
+
+
+func TestManualOrderReconciliationRejectsWalletRechargeOwnedTransfer(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, config.Config{DBDriver: "sqlite", DatabaseDSN: ":memory:"})
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
+	if err := Migrate(ctx, db, "sqlite"); err != nil { t.Fatal(err) }
+
+	product, err := CreateProduct(ctx, db, "sqlite", Product{Name: "Cross-link guard", PriceMinor: 1000, Currency: "USDT", DeliveryType: "card", Status: 1})
+	if err != nil { t.Fatal(err) }
+	if _, err := ImportProductKeys(ctx, db, "sqlite", product.ID, []StockSecret{{Ciphertext: "cross-link-card", Fingerprint: "cross-link-card"}}); err != nil { t.Fatal(err) }
+	order, err := CreateOrder(ctx, db, "sqlite", "bot-cross-link", "user-cross-link", "chat-cross-link", product.ID, time.Hour)
+	if err != nil { t.Fatal(err) }
+
+	transfer := tron.Transfer{TransactionID: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", From: "TFrom", To: "TReceive", AmountAtomic: order.PaymentAmountAtomic, Decimals: 6, BlockTimestamp: time.Now().UTC().Add(time.Second).UnixMilli()}
+	if _, err := RecordTRC20Transfer(ctx, db, "sqlite", transfer); err != nil { t.Fatal(err) }
+	if err := FlagTRC20RechargeTransfer(ctx, db, "sqlite", transfer.TransactionID, "wallet-recharge-1", "expired wallet recharge requires review"); err != nil { t.Fatal(err) }
+
+	if err := ReconcileTRC20Transfer(ctx, db, "sqlite", transfer.TransactionID, "TReceive", order.ID, "operator verified"); err == nil {
+		t.Fatal("wallet-recharge-owned transfer must not be reassigned to an order")
+	}
+	items, err := ListPaymentTransactions(ctx, db, 10)
+	if err != nil { t.Fatal(err) }
+	if len(items) != 1 { t.Fatalf("ledger rows=%d, want 1", len(items)) }
+	if items[0].Status != "reconciliation_required" || items[0].WalletRechargeID != "wallet-recharge-1" || items[0].OrderID != "" {
+		t.Fatalf("wallet recharge ownership changed after rejected order reconciliation: %+v", items[0])
+	}
+	orders, err := ListOrders(ctx, db)
+	if err != nil { t.Fatal(err) }
+	if len(orders) != 1 || orders[0].Status != "pending_payment" {
+		t.Fatalf("order was unexpectedly paid: %+v", orders)
+	}
+}
