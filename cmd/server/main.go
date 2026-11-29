@@ -1447,7 +1447,7 @@ func (a *application) updateProduct(w http.ResponseWriter,r *http.Request) {
 	claims,ok:=a.authenticate(w,r);if !ok{return}
 	var in productInput;if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,1<<20)).Decode(&in);err!=nil{writeError(w,400,"Invalid request body");return}
 	in.Name=strings.TrimSpace(in.Name);in.Currency=strings.ToUpper(strings.TrimSpace(in.Currency));if in.Currency==""{in.Currency="USDT"};if in.DeliveryType==""{in.DeliveryType="card"}
-	if in.Name==""||len(in.Name)>160||in.PriceMinor<0||len(in.Description)>4000||(in.Status!=0&&in.Status!=1)||in.Currency!="USDT"{writeError(w,400,"Invalid product fields");return}
+	if in.Name==""||len(in.Name)>160||in.PriceMinor<0||in.PriceMinor>9_000_000_000_000||len(in.Description)>4000||(in.Status!=0&&in.Status!=1)||in.Currency!="USDT"{writeError(w,400,"Invalid product fields");return}
 	discountJSON,discountErr:=normalizeBulkDiscount(in.BulkDiscount);if discountErr!=nil{writeError(w,400,discountErr.Error());return}
 	deliveryJSON,deliveryErr:=normalizeDeliveryConfig(in.DeliveryType,in.DeliveryConfig);if deliveryErr!=nil{writeError(w,400,deliveryErr.Error());return}
 	err:=database.UpdateProduct(r.Context(),a.db,a.driver,database.Product{ID:r.PathValue("id"),CategoryID:in.CategoryID,Name:in.Name,Description:in.Description,PriceMinor:in.PriceMinor,Currency:in.Currency,DeliveryType:in.DeliveryType,Status:in.Status,BulkDiscountJSON:discountJSON,DeliveryConfigJSON:deliveryJSON})
