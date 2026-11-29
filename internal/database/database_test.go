@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/seanldnet/TG-Card/internal/config"
+	"github.com/seanldnet/TG-Card/internal/tron"
 )
 
 func TestSQLiteMigrationAndAdminBootstrap(t *testing.T) {
@@ -397,6 +398,15 @@ func TestAdminEmailVerificationAndRateLimit(t *testing.T) {
 }
 
 
+func recordWalletRechargeTestTransfer(t *testing.T, db *sql.DB, driver, transactionID string, amount int64) {
+	t.Helper()
+	_, err := RecordTRC20Transfer(context.Background(), db, driver, tron.Transfer{
+		TransactionID: transactionID, From: "TFromAddress", To: "TReceiveAddress",
+		AmountAtomic: amount, Decimals: 6, BlockTimestamp: time.Now().UTC().UnixMilli(),
+	})
+	if err != nil { t.Fatal(err) }
+}
+
 func TestWalletRechargeCreditsExactlyOnce(t *testing.T) {
 	ctx:=context.Background()
 	cfg:=config.Config{DBDriver:"sqlite",DatabaseDSN:":memory:"}
@@ -407,6 +417,7 @@ func TestWalletRechargeCreditsExactlyOnce(t *testing.T) {
 	matched,err:=MatchPendingWalletRecharge(ctx,db,cfg.DBDriver,item.PaymentAmountAtomic,time.Now().Add(time.Second).UnixMilli());if err!=nil{t.Fatal(err)}
 	if matched.ID!=item.ID{t.Fatalf("matched recharge=%s, want %s",matched.ID,item.ID)}
 	txID:="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	recordWalletRechargeTestTransfer(t, db, cfg.DBDriver, txID, item.PaymentAmountAtomic)
 	confirmed,balance,err:=ConfirmWalletRecharge(ctx,db,cfg.DBDriver,item.ID,txID);if err!=nil{t.Fatal(err)}
 	if balance!=5_000_000||confirmed.Status!="paid"{t.Fatalf("unexpected recharge result: balance=%d recharge=%+v",balance,confirmed)}
 	_,balance,err=ConfirmWalletRecharge(ctx,db,cfg.DBDriver,item.ID,txID);if err!=nil{t.Fatal(err)}
@@ -518,6 +529,7 @@ func TestWalletRechargeBonusIsSnapshottedAndCreditedExactlyOnce(t *testing.T) {
  if err!=nil{t.Fatal(err)}
  if invoice.BonusAmountAtomic!=1_000_000{t.Fatalf("bonus was not snapshotted: %+v",invoice)}
  txID:="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+ recordWalletRechargeTestTransfer(t, db, "sqlite", txID, invoice.PaymentAmountAtomic)
  paid,balance,err:=ConfirmWalletRecharge(ctx,db,"sqlite",invoice.ID,txID)
  if err!=nil{t.Fatal(err)}
  if paid.BonusAmountAtomic!=1_000_000||balance!=11_000_000{t.Fatalf("unexpected credited amount: paid=%+v balance=%d",paid,balance)}
