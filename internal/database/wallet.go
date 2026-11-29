@@ -107,9 +107,9 @@ func ConfirmWalletRecharge(ctx context.Context,db *sql.DB,driver,rechargeID,tran
 	if err:=tx.QueryRowContext(ctx,query,rechargeID).Scan(&v.RechargeNo,&v.TelegramUserID,&v.TelegramChatID,&v.AmountAtomic,&v.PaymentAmountAtomic,&v.BonusAmountAtomic,&v.Status,&existingRef,&v.ExpiresAt,&v.CreatedAt,&botID);err!=nil{return WalletRecharge{},0,err}
 	if v.Status=="paid"{if existingRef!=transactionID{return WalletRecharge{},0,fmt.Errorf("充值单已由其他交易确认")};var balance int64;err:=tx.QueryRowContext(ctx,"SELECT balance_atomic FROM telegram_users WHERE telegram_user_id="+placeholder(driver,1),v.TelegramUserID).Scan(&balance);if err!=nil{return WalletRecharge{},0,err};if err:=tx.Commit();err!=nil{return WalletRecharge{},0,err};v.ID=rechargeID;v.Status="paid";v.PaymentReference=transactionID;return v,balance,nil}
 	if v.Status!="pending_payment"{return WalletRecharge{},0,fmt.Errorf("充值单状态不允许入账：%s",v.Status)}
-	// A recharge may only be credited from the exact chain transfer already
-	// classified to this recharge. This prevents a transaction matched to an
-	// order (or another recharge) from being reused to credit the wallet.
+	// A recharge may only claim an unmatched chain transfer with the exact invoice
+	// amount. This prevents a transaction matched to an order (or another
+	// recharge) from being reused to credit the wallet.
 	transferQuery:="SELECT status,COALESCE(order_id,''),COALESCE(wallet_recharge_id,''),amount_atomic FROM payment_transactions WHERE provider="+placeholder(driver,1)+" AND transaction_id="+placeholder(driver,2)
 	if driver=="postgres"{transferQuery+=" FOR UPDATE"}
 	var transferStatus,linkedOrderID,linkedRechargeID string
