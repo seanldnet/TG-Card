@@ -76,9 +76,33 @@ func TestConfirmWalletRechargeIsIdempotentAndBindsTransfer(t *testing.T) {
 	if paid.Status != "paid" || balance != recharge.AmountAtomic {
 		t.Fatalf("first confirmation: status=%q balance=%d; want paid and %d", paid.Status, balance, recharge.AmountAtomic)
 	}
+	var transferStatus, linkedRechargeID string
+	if err := db.QueryRowContext(ctx, "SELECT status,COALESCE(wallet_recharge_id,'') FROM payment_transactions WHERE transaction_id=?", transactionID).Scan(&transferStatus,&linkedRechargeID); err != nil {
+		t.Fatal(err)
+	}
+	if transferStatus != "matched" || linkedRechargeID != recharge.ID {
+		t.Fatalf("transfer binding: status=%q recharge=%q; want matched and %q", transferStatus, linkedRechargeID, recharge.ID)
+	}
 	_, balance, err = ConfirmWalletRecharge(ctx, db, "sqlite", recharge.ID, transactionID)
 	if err != nil { t.Fatal(err) }
 	if balance != recharge.AmountAtomic {
 		t.Fatalf("idempotent retry changed balance to %d; want %d", balance, recharge.AmountAtomic)
+	}
+}
+
+func TestConfirmWalletRechargeRejectsTransferAlreadyAssignedElsewhere(t *testing.T) {
+	ctx := context.Background()
+	db, recharge := setupWalletRechargeTest(t)
+	defer db.Close()
+	transactionID := "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	recordAndClassifyRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic)
+	if _, err := db.ExecContext(ctx, "UPDATE payment_transactions SET status='matched',order_id='existing-order',wallet_recharge_id=NULL WHERE transaction_id=?", transactionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ConfirmWalletRecharge(ctx, db, "sqlite", recharge.ID, transactionID); err == nil {
+		t.Fatal("a transfer already assigned to an order must not credit a wallet")
+	}
+	if balance, err := GetTelegramWalletBalance(ctx, db, "sqlite", "user-1"); err != nil || balance != 0 {
+		t.Fatalf("wallet balance after reused transfer = %d, err=%v; want 0", balance, err)
 	}
 }
