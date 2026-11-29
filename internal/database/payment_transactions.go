@@ -63,7 +63,7 @@ func ClassifyTRC20Transfer(ctx context.Context, db *sql.DB, driver, transactionI
 	}
 	if len(note) > 1000 { note = note[:1000] }
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	query := "UPDATE payment_transactions SET status="+placeholder(driver,1)+", order_id="+placeholder(driver,2)+", reconciliation_note="+placeholder(driver,3)+", updated_at="+placeholder(driver,4)+" WHERE provider="+placeholder(driver,5)+" AND transaction_id="+placeholder(driver,6)
+	query := "UPDATE payment_transactions SET status="+placeholder(driver,1)+", order_id="+placeholder(driver,2)+", reconciliation_note="+placeholder(driver,3)+", updated_at="+placeholder(driver,4)+" WHERE provider="+placeholder(driver,5)+" AND transaction_id="+placeholder(driver,6)+" AND status IN ('unmatched','reconciliation_required')"
 	result, err := db.ExecContext(ctx, query, status, nullableString(orderID), note, now, "trc20-usdt", transactionID)
 	if err != nil { return err }
 	n, err := result.RowsAffected()
