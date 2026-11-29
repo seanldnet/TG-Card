@@ -151,9 +151,9 @@ func (m *Manager) scan(ctx context.Context) error {
 			}
 			lateRecharge,lateRechargeErr:=database.FindExpiredWalletRechargeByAmount(scanCtx,m.db,m.driver,transfer.AmountAtomic,transfer.BlockTimestamp)
 			if lateRechargeErr==nil{
-				note:="Confirmed TRC20 transfer arrived after wallet recharge invoice expiry; manual credit review required"
+				note:="Confirmed TRC20 transfer matched an expired wallet recharge invoice by amount and on-chain creation window; manual credit review required"
 				if flagErr:=database.FlagTRC20RechargeTransfer(scanCtx,m.db,m.driver,transfer.TransactionID,lateRecharge.ID,note);flagErr!=nil{return flagErr}
-				m.bots.Notify("risk_alert","发现充值过期后到账，需要人工核实后再入账。充值单："+lateRecharge.RechargeNo+"\n交易："+transfer.TransactionID,"")
+				m.bots.Notify("risk_alert","发现与已过期充值单金额及链上创建时间窗口匹配的交易，需要人工核实后再入账。充值单："+lateRecharge.RechargeNo+"\n交易："+transfer.TransactionID,"")
 				continue
 			}
 			if !errors.Is(lateRechargeErr,sql.ErrNoRows){
