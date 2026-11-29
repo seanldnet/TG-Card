@@ -23,7 +23,7 @@ func setupWalletRechargeTest(t *testing.T) (*sql.DB, WalletRecharge) {
 	return db, recharge
 }
 
-func recordAndClassifyRechargeTransfer(t *testing.T, db *sql.DB, recharge WalletRecharge, transactionID string, amount int64) {
+func recordRechargeTransfer(t *testing.T, db *sql.DB, recharge WalletRecharge, transactionID string, amount int64) {
 	t.Helper()
 	ctx := context.Background()
 	transfer := tron.Transfer{
@@ -54,7 +54,7 @@ func TestConfirmWalletRechargeRejectsMismatchedOrReusedTransfer(t *testing.T) {
 	db, recharge := setupWalletRechargeTest(t)
 	defer db.Close()
 	transactionID := "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	recordAndClassifyRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic+1)
+	recordRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic+1)
 
 	if _, _, err := ConfirmWalletRecharge(ctx, db, "sqlite", recharge.ID, transactionID); err == nil {
 		t.Fatal("chain transfer with a different invoice amount must not credit a wallet")
@@ -69,7 +69,7 @@ func TestConfirmWalletRechargeIsIdempotentAndBindsTransfer(t *testing.T) {
 	db, recharge := setupWalletRechargeTest(t)
 	defer db.Close()
 	transactionID := "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	recordAndClassifyRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic)
+	recordRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic)
 
 	paid, balance, err := ConfirmWalletRecharge(ctx, db, "sqlite", recharge.ID, transactionID)
 	if err != nil { t.Fatal(err) }
@@ -95,7 +95,7 @@ func TestConfirmWalletRechargeRejectsTransferAlreadyAssignedElsewhere(t *testing
 	db, recharge := setupWalletRechargeTest(t)
 	defer db.Close()
 	transactionID := "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	recordAndClassifyRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic)
+	recordRechargeTransfer(t, db, recharge, transactionID, recharge.PaymentAmountAtomic)
 	if _, err := db.ExecContext(ctx, "UPDATE payment_transactions SET status='matched',order_id='existing-order',wallet_recharge_id=NULL WHERE transaction_id=?", transactionID); err != nil {
 		t.Fatal(err)
 	}
