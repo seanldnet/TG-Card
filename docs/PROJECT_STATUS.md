@@ -1,3 +1,14 @@
+## 2026-11-30 — 交易金额边界修复已合并；定时备份归档收尾错误修复待验证
+
+- PR #174 已 Squash Merge 至 main，merge commit `7aadda06ec7b11f1ed3c7e348a322c5508843663`。
+- 商品修改接口现与创建接口使用相同的最高价格限制；数据库下单层增加独立价格上限校验，防止异常产品数据进入订单折扣及 TRC20 六位精度金额计算。
+- 新增 SQLite 回归测试，覆盖数据库中存在超出支持上限的商品价格时拒绝创建订单。
+- PR #174 Go Backend CI（备份恢复集成测试、gofmt、go vet、go test、静态构建）、Admin Frontend CI 与 Security Scan 均通过。
+- 另发现定时备份归档写入对 tar/gzip/file Close 错误未传播的问题，可能导致缓冲区最终写入失败仍被报告成功。PR #175 正在修复并增加归档可读性测试；CI 与合并状态待完成。
+- 无数据库 schema 迁移；本轮不改变支付协议、订单状态机或部署配置。
+
+---
+
 ## 2026-11-24 — P2-2 S3/R2 对象存储第一批实现（PR #173 已合并）
 
 - 开发分支：`feat/s3-compatible-object-storage`；基于 main 最新提交 `1ea4a7c548081a61665fd4ee923d67d46670badb`。
