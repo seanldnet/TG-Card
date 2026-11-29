@@ -155,6 +155,11 @@ func TestFlagExpiredPendingWalletRechargeTransferHandlesExpiryWorkerRace(t *test
 		createdAt.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano), recharge.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The transfer itself landed within the invoice window; only the scanner is late.
+	if _, err := db.ExecContext(ctx, "UPDATE payment_transactions SET block_timestamp_ms=? WHERE transaction_id=?",
+		createdAt.Add(30*time.Minute).UnixMilli(), transactionID); err != nil {
+		t.Fatal(err)
+	}
 
 	note := "expired invoice requires manual credit review"
 	if err := FlagExpiredPendingWalletRechargeTransfer(ctx, db, "sqlite", recharge.ID, transactionID, note); err != nil {
