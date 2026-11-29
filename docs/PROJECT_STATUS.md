@@ -1,3 +1,13 @@
+## 2026-11-30 — 第一批质量修复已合并（订单价格边界、定时备份归档完整性）
+
+- PR #174 已合并，commit `7aadda06ec7b11f1ed3c7e348a322c5508843663`：商品更新接口与创建接口统一价格上限；数据库下单层再次验证价格上限，避免异常价格进入金额计算；新增 SQLite 回归测试。
+- PR #175 已合并，commit `9ab90dbeb54ea7e979adece970aacdac3ae2025f`：定时备份归档创建现在会传播 tar、gzip 和输出文件关闭/收尾错误，避免缓冲数据写入失败时仍将备份报告为成功；新增 tar.gz 内容回读测试。
+- PR #174 与 PR #175 的 Go Backend CI（Docker 备份恢复集成、gofmt、go vet、go test、静态构建）、Admin Frontend CI、安全扫描均通过。
+- PR #174 对应 GHCR 发布 workflow 已成功；PR #175 合并后的主分支 CI 与 GHCR 发布正在执行，完成后补记最终镜像结果。
+- 无数据库 schema 迁移、无部署配置变更。
+
+---
+
 ## 2026-11-30 — 交易金额边界修复已合并；定时备份归档收尾错误修复待验证
 
 - PR #174 已 Squash Merge 至 main，merge commit `7aadda06ec7b11f1ed3c7e348a322c5508843663`。
