@@ -110,12 +110,19 @@ func ConfirmWalletRecharge(ctx context.Context,db *sql.DB,driver,rechargeID,tran
 	// A recharge may only be credited from the exact chain transfer already
 	// classified to this recharge. This prevents a transaction matched to an
 	// order (or another recharge) from being reused to credit the wallet.
-	transferQuery:="SELECT status,COALESCE(wallet_recharge_id,''),amount_atomic FROM payment_transactions WHERE provider="+placeholder(driver,1)+" AND transaction_id="+placeholder(driver,2)
+	transferQuery:="SELECT status,COALESCE(order_id,''),COALESCE(wallet_recharge_id,''),amount_atomic FROM payment_transactions WHERE provider="+placeholder(driver,1)+" AND transaction_id="+placeholder(driver,2)
 	if driver=="postgres"{transferQuery+=" FOR UPDATE"}
-	var transferStatus,linkedRechargeID string
+	var transferStatus,linkedOrderID,linkedRechargeID string
 	var transferAmount int64
-	if err:=tx.QueryRowContext(ctx,transferQuery,"trc20-usdt",transactionID).Scan(&transferStatus,&linkedRechargeID,&transferAmount);err!=nil{return WalletRecharge{},0,fmt.Errorf("充值链上交易不存在或尚未入账核验：%w",err)}
-	if transferStatus!="matched"||linkedRechargeID!=rechargeID||transferAmount!=v.PaymentAmountAtomic{return WalletRecharge{},0,fmt.Errorf("链上交易未匹配当前充值单或到账金额不一致")}
+	if err:=tx.QueryRowContext(ctx,transferQuery,"trc20-usdt",transactionID).Scan(&transferStatus,&linkedOrderID,&linkedRechargeID,&transferAmount);err!=nil{return WalletRecharge{},0,fmt.Errorf("充值链上交易不存在：%w",err)}
+	if transferStatus!="unmatched"||linkedOrderID!=""||linkedRechargeID!=""||transferAmount!=v.PaymentAmountAtomic{return WalletRecharge{},0,fmt.Errorf("链上交易已被占用、未处于待匹配状态或到账金额不一致")}
+	// Bind the transfer and credit the wallet in the same database transaction.
+	// The scanner must not mark it matched before this operation: doing so would
+	// split the association and credit across two transactions.
+	bindQuery:="UPDATE payment_transactions SET status='matched',wallet_recharge_id="+placeholder(driver,1)+",order_id=NULL,reconciliation_note="+placeholder(driver,2)+",updated_at="+placeholder(driver,3)+" WHERE provider="+placeholder(driver,4)+" AND transaction_id="+placeholder(driver,5)+" AND status='unmatched' AND order_id IS NULL AND wallet_recharge_id IS NULL AND amount_atomic="+placeholder(driver,6)
+	bindResult,bindErr:=tx.ExecContext(ctx,bindQuery,rechargeID,"Wallet recharge "+v.RechargeNo, time.Now().UTC().Format(time.RFC3339Nano),"trc20-usdt",transactionID,v.PaymentAmountAtomic)
+	if bindErr!=nil{return WalletRecharge{},0,bindErr}
+	bindRows,bindErr:=bindResult.RowsAffected();if bindErr!=nil{return WalletRecharge{},0,bindErr};if bindRows!=1{return WalletRecharge{},0,fmt.Errorf("链上交易已被其他操作关联")}
 	expires,err:=time.Parse(time.RFC3339Nano,v.ExpiresAt);if err!=nil||!time.Now().UTC().Before(expires){return WalletRecharge{},0,fmt.Errorf("充值单已过期，需人工核对")}
 	now:=time.Now().UTC().Format(time.RFC3339Nano)
 	updateUser:="UPDATE telegram_users SET balance_atomic=balance_atomic+"+placeholder(driver,1)+",updated_at="+placeholder(driver,2)+" WHERE telegram_user_id="+placeholder(driver,3)
