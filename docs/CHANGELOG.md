@@ -1,3 +1,13 @@
+## 2026-11-30 — 订单价格边界修复（PR #174 已合并）；定时备份归档错误处理修复（PR #175 验证中）
+
+- 商品更新接口补齐与创建接口一致的最高价格限制；数据库订单创建流程增加第二道价格上限保护，避免异常数据进入金额与 TRC20 invoice 计算。
+- 新增 SQLite 回归测试，验证超出支持上限的商品无法创建订单。
+- PR #174 已 Squash Merge，commit `7aadda06ec7b11f1ed3c7e348a322c5508843663`；Go Backend CI（Docker 备份恢复集成、gofmt、vet、test、静态构建）、Admin Frontend CI、安全扫描均通过。
+- PR #175 修复定时备份 tar/gzip/文件关闭阶段错误被忽略的问题，并增加 tar.gz 内容回读测试；CI 尚在运行。
+- 无数据库迁移与部署配置变更。
+
+---
+
 ## 2026-11-24 — P2-2 S3/R2 对象存储第一批实现（PR #173 已合并，Go/Admin/Security CI 通过，GHCR 待核验）
 
 - 新增统一 Storage 接口、本地文件系统后端及 S3-compatible 后端。

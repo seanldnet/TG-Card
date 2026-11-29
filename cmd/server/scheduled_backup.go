@@ -150,33 +150,91 @@ func passwordFromURL(u *url.URL) string { if u.User == nil { return "" }; p, _ :
 func portFromURL(u *url.URL) string { if p := u.Port(); p != "" { return p }; return "5432" }
 func sslModeFromURL(u *url.URL) string { if s := u.Query().Get("sslmode"); s != "" { return s }; return "prefer" }
 
-func writeBackupArchive(destination, dumpPath, dataDir string) error {
-	out, err := os.Create(destination); if err != nil { return err }
-	defer out.Close()
-	gz := gzip.NewWriter(out); defer gz.Close()
-	tw := tar.NewWriter(gz); defer tw.Close()
-	addFile := func(path, name string) error {
-		info, err := os.Stat(path); if err != nil { return err }
-		header, err := tar.FileInfoHeader(info, ""); if err != nil { return err }
-		header.Name = name
-		if err := tw.WriteHeader(header); err != nil { return err }
-		f, err := os.Open(path); if err != nil { return err }; defer f.Close()
-		_, err = io.Copy(tw, f); return err
+func writeBackupArchive(destination, dumpPath, dataDir string) (retErr error) {
+	out, err := os.Create(destination)
+	if err != nil {
+		return err
 	}
-	if err := addFile(dumpPath, "database.dump"); err != nil { return err }
+	defer func() {
+		if err := out.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close backup archive: %w", err)
+		}
+	}()
+
+	gz := gzip.NewWriter(out)
+	defer func() {
+		if err := gz.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("finalize gzip backup archive: %w", err)
+		}
+	}()
+
+	tw := tar.NewWriter(gz)
+	defer func() {
+		if err := tw.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("finalize tar backup archive: %w", err)
+		}
+	}()
+
+	addFile := func(path, name string) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		header, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		header.Name = name
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.Copy(tw, f)
+		return err
+	}
+
+	if err := addFile(dumpPath, "database.dump"); err != nil {
+		return err
+	}
 	if dataDir != "" {
 		err := filepath.Walk(dataDir, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil { return walkErr }
-			if path == dataDir { return nil }
-			rel, err := filepath.Rel(dataDir, path); if err != nil { return err }
+			if walkErr != nil {
+				return walkErr
+			}
+			if path == dataDir {
+				return nil
+			}
+			rel, err := filepath.Rel(dataDir, path)
+			if err != nil {
+				return err
+			}
 			name := filepath.ToSlash(filepath.Join("data", rel))
-			header, err := tar.FileInfoHeader(info, ""); if err != nil { return err }; header.Name = name
-			if err := tw.WriteHeader(header); err != nil { return err }
-			if info.IsDir() { return nil }
-			f, err := os.Open(path); if err != nil { return err }; defer f.Close()
-			_, err = io.Copy(tw, f); return err
+			header, err := tar.FileInfoHeader(info, "")
+			if err != nil {
+				return err
+			}
+			header.Name = name
+			if err := tw.WriteHeader(header); err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(tw, f)
+			return err
 		})
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
