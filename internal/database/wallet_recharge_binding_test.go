@@ -32,7 +32,7 @@ func recordAndClassifyRechargeTransfer(t *testing.T, db *sql.DB, recharge Wallet
 		AmountAtomic: amount, Decimals: 6, BlockTimestamp: time.Now().UTC().UnixMilli(),
 	}
 	if _, err := RecordTRC20Transfer(ctx, db, "sqlite", transfer); err != nil { t.Fatal(err) }
-	if err := ClassifyTRC20RechargeTransfer(ctx, db, "sqlite", transactionID, recharge.ID, "verified incoming recharge"); err != nil { t.Fatal(err) }
+	// Confirmation atomically binds this unmatched transfer to the recharge.
 }
 
 func TestConfirmWalletRechargeRequiresTransferBoundToRecharge(t *testing.T) {
@@ -64,7 +64,7 @@ func TestConfirmWalletRechargeRejectsMismatchedOrReusedTransfer(t *testing.T) {
 	}
 }
 
-func TestConfirmWalletRechargeIsIdempotentForBoundTransfer(t *testing.T) {
+func TestConfirmWalletRechargeIsIdempotentAndBindsTransfer(t *testing.T) {
 	ctx := context.Background()
 	db, recharge := setupWalletRechargeTest(t)
 	defer db.Close()
