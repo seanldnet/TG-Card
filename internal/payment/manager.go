@@ -136,7 +136,17 @@ func (m *Manager) scan(ctx context.Context) error {
 			recharge,rechargeErr:=database.MatchPendingWalletRecharge(scanCtx,m.db,m.driver,transfer.AmountAtomic,transfer.BlockTimestamp)
 			if rechargeErr==nil {
 				confirmedRecharge,balance,confirmErr:=database.ConfirmWalletRecharge(scanCtx,m.db,m.driver,recharge.ID,transfer.TransactionID)
-				if confirmErr!=nil { _=database.ClassifyTRC20Transfer(scanCtx,m.db,m.driver,transfer.TransactionID,"reconciliation_required","",confirmErr.Error());log.Printf("TRC20 wallet recharge confirmation requires review: recharge=%s tx=%s error=%v",recharge.RechargeNo,transfer.TransactionID,confirmErr);continue }
+				if confirmErr!=nil {
+					note:="Confirmed TRC20 transfer matched an expired wallet recharge invoice; manual credit review required: "+confirmErr.Error()
+					if flagErr:=database.FlagExpiredPendingWalletRechargeTransfer(scanCtx,m.db,m.driver,recharge.ID,transfer.TransactionID,note);flagErr==nil {
+						m.bots.Notify("risk_alert","充值单已过期，检测到对应链上交易，需要人工核实后再入账。充值单："+recharge.RechargeNo+"\\n交易："+transfer.TransactionID,"")
+						log.Printf("TRC20 wallet recharge expired during scan; flagged for manual review: recharge=%s tx=%s",recharge.RechargeNo,transfer.TransactionID)
+						continue
+					}
+					_ = database.ClassifyTRC20Transfer(scanCtx,m.db,m.driver,transfer.TransactionID,"reconciliation_required","",confirmErr.Error())
+					log.Printf("TRC20 wallet recharge confirmation requires review: recharge=%s tx=%s error=%v",recharge.RechargeNo,transfer.TransactionID,confirmErr)
+					continue
+				}
 				m.bots.Notify("payment_success","余额充值到账：充值单 "+confirmedRecharge.RechargeNo+"\n充值金额："+fmt.Sprintf("%d.%06d",confirmedRecharge.AmountAtomic/1_000_000,confirmedRecharge.AmountAtomic%1_000_000)+" USDT\n当前余额："+fmt.Sprintf("%d.%06d",balance/1_000_000,balance%1_000_000)+" USDT",confirmedRecharge.TelegramChatID)
 				if sendErr:=m.bots.SendWalletRechargeNotice(scanCtx,confirmedRecharge,balance);sendErr!=nil{log.Printf("send wallet recharge confirmation to Telegram user failed: recharge=%s error=%v",confirmedRecharge.RechargeNo,sendErr)}
 				confirmed++
