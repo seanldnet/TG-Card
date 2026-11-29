@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -104,5 +105,37 @@ func TestConfirmWalletRechargeRejectsTransferAlreadyAssignedElsewhere(t *testing
 	}
 	if balance, err := GetTelegramWalletBalance(ctx, db, "sqlite", "user-1"); err != nil || balance != 0 {
 		t.Fatalf("wallet balance after reused transfer = %d, err=%v; want 0", balance, err)
+	}
+}
+
+
+func TestFindExpiredWalletRechargeMatchesTransferBeforeExpiryWhenScannedLate(t *testing.T) {
+	ctx := context.Background()
+	db, recharge := setupWalletRechargeTest(t)
+	defer db.Close()
+
+	now := time.Now().UTC()
+	createdAt := now.Add(-2 * time.Hour)
+	expiresAt := now.Add(-time.Hour)
+	if _, err := db.ExecContext(ctx, "UPDATE wallet_recharges SET status='expired',created_at=?,expires_at=? WHERE id=?",
+		createdAt.Format(time.RFC3339Nano), expiresAt.Format(time.RFC3339Nano), recharge.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The transfer was confirmed on chain before invoice expiry, but the
+	// expiry worker marked the recharge expired before the next scan.
+	blockTime := createdAt.Add(30 * time.Minute)
+	matched, err := FindExpiredWalletRechargeByAmount(ctx, db, "sqlite", recharge.PaymentAmountAtomic, blockTime.UnixMilli())
+	if err != nil {
+		t.Fatalf("find late-scanned on-time transfer: %v", err)
+	}
+	if matched.ID != recharge.ID {
+		t.Fatalf("matched recharge %q; want %q", matched.ID, recharge.ID)
+	}
+
+	// A transfer that predates the recharge must not be associated with it.
+	_, err = FindExpiredWalletRechargeByAmount(ctx, db, "sqlite", recharge.PaymentAmountAtomic, createdAt.Add(-time.Minute).UnixMilli())
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("pre-creation transfer lookup error = %v; want sql.ErrNoRows", err)
 	}
 }
