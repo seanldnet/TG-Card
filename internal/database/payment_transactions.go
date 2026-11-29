@@ -108,6 +108,9 @@ func ReconcileTRC20Transfer(ctx context.Context, db *sql.DB, driver, transaction
 	var blockTimestampMS int64
 	if err := tx.QueryRowContext(ctx, transferQuery, "trc20-usdt", transactionID).Scan(&transferStatus,&existingOrderID,&walletRechargeID,&toAddress,&amountAtomic,&decimals,&blockTimestampMS); err != nil { return err }
 	if walletRechargeID.Valid && walletRechargeID.String != "" { return fmt.Errorf("该链上交易已归属钱包充值单，不能关联到订单") }
+	if existingOrderID.Valid && existingOrderID.String != "" && existingOrderID.String != orderID {
+		return fmt.Errorf("该链上交易已关联其他订单，不能重新绑定")
+	}
 	if !toAddress.Valid || toAddress.String != expectedReceiveAddress { return fmt.Errorf("链上收款地址与当前后台配置不一致") }
 	if decimals != 6 || amountAtomic <= 0 { return fmt.Errorf("仅支持有效的六位精度 USDT TRC20 转账") }
 	if transferStatus == "matched" {
