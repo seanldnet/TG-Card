@@ -234,3 +234,67 @@ func TestManualTRC20ReconciliationRejectsRebindingReviewTransferFromAnotherOrder
 		}
 	}
 }
+
+func TestClassifyTRC20TransferCannotRebindReviewOwnership(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, config.Config{DBDriver: "sqlite", DatabaseDSN: ":memory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := Migrate(ctx, db, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	product, err := CreateProduct(ctx, db, "sqlite", Product{Name: "Classification ownership guard", PriceMinor: 1000, Currency: "USDT", DeliveryType: "card", Status: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportProductKeys(ctx, db, "sqlite", product.ID, []StockSecret{
+		{Ciphertext: "classification-key-1", Fingerprint: "classification-fp-1"},
+		{Ciphertext: "classification-key-2", Fingerprint: "classification-fp-2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := CreateOrder(ctx, db, "sqlite", "bot-classification", "user-classification-1", "chat-classification-1", product.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CreateOrder(ctx, db, "sqlite", "bot-classification", "user-classification-2", "chat-classification-2", product.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer := tron.Transfer{
+		TransactionID: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		From: "TFrom", To: "TReceive", AmountAtomic: first.PaymentAmountAtomic,
+		Decimals: 6, BlockTimestamp: time.Now().UTC().Add(time.Second).UnixMilli(),
+	}
+	if _, err := RecordTRC20Transfer(ctx, db, "sqlite", transfer); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClassifyTRC20Transfer(ctx, db, "sqlite", transfer.TransactionID, "reconciliation_required", first.ID, "first order needs review"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ClassifyTRC20Transfer(ctx, db, "sqlite", transfer.TransactionID, "matched", second.ID, "scanner attempted another match"); err == nil {
+		t.Fatal("automatic classification must not rebind a review transfer to another order")
+	}
+	items, err := ListPaymentTransactions(ctx, db, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Status != "reconciliation_required" || items[0].OrderID != first.ID {
+		t.Fatalf("automatic classification changed the original transfer ownership: %+v", items)
+	}
+	orders, err := ListOrders(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 2 {
+		t.Fatalf("orders=%d, want 2", len(orders))
+	}
+	for _, order := range orders {
+		if order.ID == second.ID && order.Status != "pending_payment" {
+			t.Fatalf("second order was unexpectedly paid: %+v", order)
+		}
+	}
+}
