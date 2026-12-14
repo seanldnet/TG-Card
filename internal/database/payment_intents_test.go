@@ -140,6 +140,12 @@ func TestPaymentTradeIDUniquenessIsScopedToProvider(t *testing.T) {
 
 	if _, _, err := CreatePaymentIntentForProvider(ctx, db, "sqlite", firstOrder.ID, "epusdt"); err != nil { t.Fatal(err) }
 	if _, _, err := CreatePaymentIntentForProvider(ctx, db, "sqlite", secondOrder.ID, "gmpay_edge"); err != nil { t.Fatal(err) }
+	for _, orderID := range []string{firstOrder.ID, secondOrder.ID} {
+		claimed, err := ClaimReservedPaymentIntent(ctx, db, "sqlite", orderID)
+		if err != nil || !claimed {
+			t.Fatalf("claim reserved payment intent for %s: claimed=%t err=%v", orderID, claimed, err)
+		}
+	}
 
 	const sharedTradeID = "merchant-trade-123"
 	if err := UpdateEpusdtPaymentOrder(ctx, db, "sqlite", firstOrder.ID, sharedTradeID, "https://epusdt.example/pay/1", 0); err != nil {
