@@ -132,9 +132,11 @@ assert_restore_preflight_rejects() {
   cp "$BACKUP_PATH/postgres.dump.age" "$bad_dir/"
   cp "$BACKUP_PATH/tg_card_data.tar.gz.age" "$bad_dir/"
   if [ "$invalid_component" = "postgres" ]; then
+    rm -f "$bad_dir/postgres.dump.age"
     printf "%s" "not a PostgreSQL custom archive" > "$TMP_DIR/invalid-postgres.dump"
     "$BACKUP_CRYPT_BIN" encrypt "$TMP_DIR/invalid-postgres.dump" "$bad_dir/postgres.dump.age"
   else
+    rm -f "$bad_dir/tg_card_data.tar.gz.age"
     printf "%s" "not a gzip tar archive" > "$TMP_DIR/invalid-data.tar.gz"
     "$BACKUP_CRYPT_BIN" encrypt "$TMP_DIR/invalid-data.tar.gz" "$bad_dir/tg_card_data.tar.gz.age"
   fi
