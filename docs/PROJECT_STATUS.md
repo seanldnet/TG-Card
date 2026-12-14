@@ -1,3 +1,15 @@
+## 2026-12-14 — 阶段一支付、钱包与订单交付安全审计（PR #185/#186/#187/#189 已合并）
+
+- 当前 main 基线：`d8c0484e1a58b410491e867de16f176a9bb492cf`。
+- PR #187（merge commit `7f3c9655fa6e69c93e118d8a01b5968ec2911f3c`）：Go CI、安全扫描与 Docker Go 构建统一升级至 Go 1.26.12；`golang.org/x/net` 固定到 v0.64.0。govulncheck 已通过，修复了扫描中可达的 Go 标准库与 x/net 漏洞。
+- PR #185（merge commit `7d928a98673bcbd7299011be05f133e711488e1d`）：托管支付意图的交易号唯一性改为按 Provider 约束，避免 Epusdt 与 GMPay Edge 独立商户命名空间中的相同交易号互相冲突，同时保留同一 Provider 内唯一性。
+- PR #186（merge commit `8e336ddaced23c0e683b88f04085d59c910a3eef`）：`delivery_uncertain` 的 `file_card` 人工恢复必须具有且仅具有 `file`、`card_message` 两条步骤记录；每一步必须明确为 `succeeded` 或 `failed`。缺失、额外、pending、sending、uncertain 等证据均拒绝 claim，约束位于数据库层。
+- PR #189（merge commit `d8c0484e1a58b410491e867de16f176a9bb492cf`）：自动 TRC20 分类不得把已关联到一个订单的待核实交易重新绑定到其他订单；同订单重试仍可继续，钱包充值归属仍受独立保护。原 PR #188 因主分支更新而关闭，由 PR #189 在最新 main 上重新提交。
+- 验证边界：上述 PR 的 Go Backend CI（备份/恢复集成、gofmt、vet、go test、静态构建）、Admin Frontend CI 与 Security Scan 均通过。PR #187 的 Docker 发布曾被后续 main push 正常取消；最新 main commit 的 Go/Admin/Security/Docker Publish 结果需以对应 Actions 最终结论补录。
+- 生产验收边界：代码合并、CI 与 GHCR 发布不等于目标环境的真实链上收款、商户回调可达性、Telegram 发货或生产 PostgreSQL 并发验收；这些仍需部署环境单独确认。
+
+---
+
 ## 2026-11-30 — 阶段二支付与钱包安全加固进展（PR #174–#182 已合并）
 
 - 阶段一质量修复 PR #174–#177 已合并：统一商品价格边界、修复备份归档收尾错误传播、阻止已匹配链上交易被后续扫描降级。

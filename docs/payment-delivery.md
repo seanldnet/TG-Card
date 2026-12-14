@@ -188,3 +188,16 @@ The existing GMPay client and merchant configuration are now wired into the Tele
 ## Late TRC20 payment reconciliation audit requirement
 
 Manual reconciliation of an order whose status is expired, or whose expiry timestamp has passed, requires a non-empty operator note describing the verification basis. The check is enforced inside the same database transaction that locks the transfer and order; a missing note leaves the transfer unmatched and does not mutate the order or stock. This is an audit control only: it does not automatically refund, credit a wallet, or re-open an order without an explicit, successful reconciliation.
+
+
+## Provider-scoped hosted payment trade IDs (PR #185)
+
+Hosted payment intent identifiers are scoped to their merchant provider. The database enforces a partial unique index on `(provider, provider_trade_id)` for non-empty trade IDs. Epusdt and GMPay Edge may independently issue the same textual trade ID without colliding; duplicate IDs within one provider remain rejected. The provider stored on the local payment intent remains immutable for the order lifecycle.
+
+## TRC20 transfer ownership invariant (PR #189)
+
+A chain transfer may be associated with at most one local order or one wallet recharge. Automatic classification may transition an unmatched transfer or update a review transfer only while its existing `order_id` is null or equals the same target order. It cannot overwrite a different order association. Wallet recharge classification continues to require that the transfer is not owned by an order and is either unassigned or already assigned to that same recharge. Manual reconciliation applies the corresponding ownership checks inside its transaction.
+
+## Strict file-card recovery evidence (PR #186)
+
+The only recoverable uncertain multi-step delivery is `file_card`, and it must contain exactly two persisted step keys: `file` and `card_message`. Both steps must have been explicitly verified as `succeeded` or `failed`. A missing step, extra step, or any other status (including `pending`, `sending`, or `uncertain`) blocks the database claim. This check is enforced by `ClaimOrderDelivery`, so direct API calls cannot bypass the admin UI. Only failed steps may be retried; successful steps are preserved. This remains an at-least-once Telegram integration and does not imply exactly-once delivery.

@@ -1,3 +1,15 @@
+## 2026-12-14 — 阶段一支付、钱包与订单交付安全审计（PR #185/#186/#187/#189）
+
+- PR #187（merge commit `7f3c9655fa6e69c93e118d8a01b5968ec2911f3c`）：Go CI、Security Scan 与 Docker Go builder 升级至 Go 1.26.12；`golang.org/x/net` 升级至 v0.64.0。govulncheck 通过，解决扫描确认的可达漏洞。
+- PR #185（merge commit `7d928a98673bcbd7299011be05f133e711488e1d`）：支付意图 Provider 交易号唯一索引改为 `(provider, provider_trade_id)`，不同支付服务商可使用相同交易号，同一服务商仍保持唯一。
+- PR #186（merge commit `8e336ddaced23c0e683b88f04085d59c910a3eef`）：file_card 不确定交付的数据库恢复 claim 要求完整且仅有 `file` 与 `card_message` 两步，并且每一步均经人工核实为 succeeded/failed；缺失或未核实步骤不能恢复。
+- PR #189（merge commit `d8c0484e1a58b410491e867de16f176a9bb492cf`）：TRC20 自动分类保留既有订单归属，阻止后续扫描将待核实交易改绑到另一订单；新增回归测试验证原归属和第二订单未付款状态不变。
+- 原 PR #188 已关闭，由基于最新 main 的 PR #189 替代；未重复合并。
+- PR 级 Go Backend CI（备份/恢复集成、gofmt、vet、全量测试、静态构建）、Admin Frontend CI 与 Security Scan 全部通过。最新 main 的 post-merge CI 与 GHCR 发布状态以 Actions 最终结果为准。
+- 无新增数据库迁移或环境变量。真实商户收款、链上转账、Telegram 交付和生产环境验收仍需单独执行。
+
+---
+
 ## 2026-11-30 — 阶段二支付与钱包安全加固（PR #178–#182）
 
 - PR #178：钱包充值确认在同一数据库事务内校验链上交易存在、处于未匹配状态、未被订单/其他充值占用且金额精确一致；原子绑定交易与余额入账，防止哈希复用和错误金额入账。
