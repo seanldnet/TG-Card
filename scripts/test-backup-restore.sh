@@ -20,7 +20,6 @@ fi
 test ! -e "$TMP_DIR/should-not-exist.age"
 rm -f "$TMP_DIR/preflight.txt"
 BACKUP_DIR="$TMP_DIR/backups"
-RESTORE_STARTED=0
 
 cleanup() {
   docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -57,7 +56,7 @@ volumes:
   app_test_data:
 YAML
 
-echo "[1/6] Starting isolated PostgreSQL and application-data containers..."
+echo "[1/8] Starting isolated PostgreSQL and application-data containers..."
 docker compose up -d db app
 for attempt in $(seq 1 60); do
   if docker compose exec -T db pg_isready -U tgcard -d tgcard >/dev/null 2>&1; then break; fi
@@ -65,7 +64,7 @@ for attempt in $(seq 1 60); do
 done
 docker compose exec -T db pg_isready -U tgcard -d tgcard >/dev/null
 
-echo "[2/6] Creating synthetic order/catalog/settings and persistent-key fixtures..."
+echo "[2/8] Creating synthetic order/catalog/settings and persistent-key fixtures..."
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U tgcard -d tgcard <<'SQL'
 CREATE TABLE product_categories (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
@@ -103,7 +102,7 @@ INSERT INTO settings(key,value,updated_at) VALUES ('cap_enabled','true','2026-01
 SQL
 docker compose exec -T app sh -c 'mkdir -p /app/data/uploads && printf "%s" "test-jwt-signing-key" > /app/data/jwt-secret && printf "%s" "test-encryption-key" > /app/data/bot-token.key && printf "%s" "original-upload" > /app/data/uploads/fixture.bin'
 
-echo "[3/6] Running the real backup script against isolated Compose services..."
+echo "[3/8] Running the real backup script against isolated Compose services..."
 BACKUP_DIR="$BACKUP_DIR" BACKUP_KEEP=2 bash scripts/backup.sh
 BACKUP_FINISHED="$(date +%s)"
 BACKUP_PATH="$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'tg-card-*' | head -n 1)"
@@ -114,25 +113,49 @@ test ! -e "$BACKUP_PATH/postgres.dump"
 test ! -e "$BACKUP_PATH/tg_card_data.tar.gz"
 if grep -a -q "test-encryption-key" "$BACKUP_PATH/tg_card_data.tar.gz.age"; then echo "encrypted backup unexpectedly contains plaintext key" >&2; exit 1; fi
 
-echo "[4/6] Mutating database and persistent files to simulate data loss..."
+echo "[4/8] Mutating database and persistent files to simulate data loss..."
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U tgcard -d tgcard -c "UPDATE orders SET status='refunded' WHERE id='order-1'; DELETE FROM product_keys WHERE id='stock-1'; UPDATE settings SET value='false' WHERE key='cap_enabled';"
 docker compose exec -T app sh -c 'printf "%s" "corrupted-key" > /app/data/jwt-secret && rm -f /app/data/uploads/fixture.bin && printf "%s" "unexpected" > /app/data/extra.txt'
 SIMULATED_FAILURE_AT="$(date +%s)"
 
-echo "[5/7] Verifying a wrong passphrase cannot begin destructive restore..."
+echo "[5/8] Verifying a wrong passphrase cannot begin destructive restore..."
 if BACKUP_ENCRYPTION_PASSPHRASE="wrong-ci-passphrase-that-is-long-enough-to-pass-validation" bash scripts/restore.sh "$BACKUP_PATH" --yes; then
   echo "restore unexpectedly accepted the wrong passphrase" >&2
   exit 1
 fi
-ORDER_STATUS="$(docker compose exec -T db psql -At -U tgcard -d tgcard -c "SELECT status FROM orders WHERE order_no='TG-BACKUP-ORDER-1'" | tr -d '\r')"
-test "$ORDER_STATUS" = "refunded"
-docker compose ps --status running | grep -q 'app'
 
-echo "[6/7] Restoring with the production restore script and measuring elapsed time..."
+assert_restore_preflight_rejects() {
+  local name="$1"
+  local invalid_component="$2"
+  local bad_dir="$TMP_DIR/$name"
+  mkdir -p "$bad_dir"
+  cp "$BACKUP_PATH/postgres.dump.age" "$bad_dir/"
+  cp "$BACKUP_PATH/tg_card_data.tar.gz.age" "$bad_dir/"
+  if [ "$invalid_component" = "postgres" ]; then
+    printf "%s" "not a PostgreSQL custom archive" > "$TMP_DIR/invalid-postgres.dump"
+    "$BACKUP_CRYPT_BIN" encrypt "$TMP_DIR/invalid-postgres.dump" "$bad_dir/postgres.dump.age"
+  else
+    printf "%s" "not a gzip tar archive" > "$TMP_DIR/invalid-data.tar.gz"
+    "$BACKUP_CRYPT_BIN" encrypt "$TMP_DIR/invalid-data.tar.gz" "$bad_dir/tg_card_data.tar.gz.age"
+  fi
+  (cd "$bad_dir" && sha256sum postgres.dump.age tg_card_data.tar.gz.age > SHA256SUMS)
+  if bash scripts/restore.sh "$bad_dir" --yes; then
+    echo "restore unexpectedly accepted invalid $invalid_component archive" >&2
+    exit 1
+  fi
+  local order_status
+  order_status="$(docker compose exec -T db psql -At -U tgcard -d tgcard -c "SELECT status FROM orders WHERE order_no='TG-BACKUP-ORDER-1'" | tr -d '\r')"
+  test "$order_status" = "refunded"
+  docker compose ps --status running | grep -q 'app'
+}
+
+echo "[6/8] Verifying malformed PostgreSQL and data archives are rejected before destructive restore..."
+assert_restore_preflight_rejects "invalid-postgres-backup" "postgres"
+assert_restore_preflight_rejects "invalid-data-backup" "data"
+
+echo "[7/8] Restoring with the production restore script and verifying encrypted backup recovery..."
 RESTORE_STARTED="$(date +%s)"
 bash scripts/restore.sh "$BACKUP_PATH" --yes
-
-echo "[7/7] Verifying database rows, key files, uploads, and running app container..."
 ORDER_STATUS="$(docker compose exec -T db psql -At -U tgcard -d tgcard -c "SELECT status FROM orders WHERE order_no='TG-BACKUP-ORDER-1'" | tr -d '\r')"
 STOCK_COUNT="$(docker compose exec -T db psql -At -U tgcard -d tgcard -c "SELECT COUNT(*) FROM product_keys WHERE id='stock-1' AND secret_ciphertext='encrypted-stock-secret'" | tr -d '\r')"
 CAP_ENABLED="$(docker compose exec -T db psql -At -U tgcard -d tgcard -c "SELECT value FROM settings WHERE key='cap_enabled'" | tr -d '\r')"
@@ -142,7 +165,7 @@ test "$CAP_ENABLED" = "true"
 docker compose exec -T app sh -c 'test "$(cat /app/data/jwt-secret)" = "test-jwt-signing-key" && test "$(cat /app/data/bot-token.key)" = "test-encryption-key" && test "$(cat /app/data/uploads/fixture.bin)" = "original-upload" && test ! -e /app/data/extra.txt'
 docker compose ps --status running | grep -q 'app'
 
-echo "[7/7] Verifying backward compatibility with legacy plaintext backups..."
+echo "[8/8] Verifying backward compatibility with legacy plaintext backups..."
 LEGACY_BACKUP="$BACKUP_DIR/legacy-plaintext"
 mkdir -p "$LEGACY_BACKUP"
 "$BACKUP_CRYPT_BIN" decrypt "$BACKUP_PATH/postgres.dump.age" "$LEGACY_BACKUP/postgres.dump"
