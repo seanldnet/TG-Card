@@ -114,3 +114,26 @@ func TestUncertainFileCardClaimRejectsUnverifiedStepStates(t *testing.T) {
 		t.Fatalf("unverified order state must remain quarantined, got %q", status)
 	}
 }
+
+func TestUncertainFileCardClaimRejectsMissingDeliveryStepEvidence(t *testing.T) {
+	ctx := context.Background()
+	db := reconciliationTestDB(t)
+	orderID := "delivery-steps-missing-evidence"
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx, "INSERT INTO orders(id,order_no,telegram_user_id,telegram_chat_id,product_name,unit_price_minor,quantity,amount_minor,currency,status,delivery_type,delivery_lease_until,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'delivery_uncertain','file_card',NULL,'2099-01-01T00:00:00Z',?,?)", orderID, "DS-MISSING", "u6", "c6", "file card", 100, 1, 100, "USDT", now, now); err != nil {
+		t.Fatal(err)
+	}
+	// The file upload was verified, but the required card_message step has no
+	// persisted evidence. Recovery must not infer that the missing step failed.
+	if _, err := db.ExecContext(ctx, "INSERT INTO order_delivery_steps(id,order_id,step_key,step_order,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", "step-file-only", orderID, "file", 1, "succeeded", now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	claimed, err := ClaimOrderDelivery(ctx, db, "sqlite", orderID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed {
+		t.Fatal("file-card recovery must reject incomplete step evidence")
+	}
+}
