@@ -53,12 +53,20 @@ func (a *application) checkScheduledBackup(ctx context.Context) {
 	if err != nil { log.Printf("scheduled backup: invalid configured time %q", settings.BackupTime); return }
 	if now.Hour()*60+now.Minute() < scheduled.Hour()*60+scheduled.Minute() { return }
 	date := now.Format("2006-01-02")
-	lastSuccess, err := database.GetSetting(ctx, a.db, a.driver, scheduledBackupLastRunKey)
+	// All replicas run this scheduler. When Redis is configured, a token-owned
+	// distributed lease ensures only one replica creates and sends the daily
+	// backup. Redis failure is fail-closed; the next scheduler tick retries.
+	backupCtx, releaseBackupLease, acquired := a.scheduledBackupLease(ctx)
+	if !acquired {
+		return
+	}
+	defer releaseBackupLease()
+	lastSuccess, err := database.GetSetting(backupCtx, a.db, a.driver, scheduledBackupLastRunKey)
 	if err != nil {
 		log.Printf("scheduled backup: load last successful run: %v", err)
 		return
 	}
-	lastAttempt, err := database.GetSetting(ctx, a.db, a.driver, scheduledBackupLastAttemptKey)
+	lastAttempt, err := database.GetSetting(backupCtx, a.db, a.driver, scheduledBackupLastAttemptKey)
 	if err != nil {
 		log.Printf("scheduled backup: load last attempt: %v", err)
 		return
@@ -69,11 +77,11 @@ func (a *application) checkScheduledBackup(ctx context.Context) {
 	// Record the attempt separately from the successful run. A failed pg_dump or
 	// Telegram upload must remain retryable instead of suppressing backups all day.
 	attemptedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	if err := database.SaveSettings(ctx, a.db, a.driver, map[string]string{scheduledBackupLastAttemptKey: attemptedAt}); err != nil {
+	if err := database.SaveSettings(backupCtx, a.db, a.driver, map[string]string{scheduledBackupLastAttemptKey: attemptedAt}); err != nil {
 		log.Printf("scheduled backup: persist attempt timestamp: %v", err)
 		return
 	}
-	if err := a.createAndDeliverBackup(ctx, settings, date); err != nil {
+	if err := a.createAndDeliverBackup(backupCtx, settings, date); err != nil {
 		log.Printf("scheduled backup failed for %s: %v", date, err)
 		_ = a.sendOwnerText(ctx, settings.TelegramOwnerID, "TG-Card 每日备份失败（"+date+"），系统将在重试间隔后自动重试：\n"+err.Error())
 		return
@@ -89,6 +97,55 @@ func (a *application) checkScheduledBackup(ctx context.Context) {
 	log.Printf("scheduled backup delivered to Owner for %s", date)
 }
 
+
+
+func (a *application) scheduledBackupLease(ctx context.Context) (context.Context, func(), bool) {
+	if a.redisLimiter == nil {
+		// Without Redis the deployment is operating in single-instance mode;
+		// preserve the existing local scheduler behavior.
+		return ctx, func() {}, true
+	}
+	token, acquired, err := a.redisLimiter.AcquireLease(ctx, "scheduled-backup", 5*time.Minute)
+	if err != nil {
+		log.Printf("scheduled backup: acquire distributed lease: %v", err)
+		return nil, nil, false
+	}
+	if !acquired {
+		return nil, nil, false
+	}
+	leaseCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-leaseCtx.Done():
+				return
+			case <-ticker.C:
+				renewCtx, renewCancel := context.WithTimeout(leaseCtx, 5*time.Second)
+				renewed, renewErr := a.redisLimiter.RenewLease(renewCtx, "scheduled-backup", token, 5*time.Minute)
+				renewCancel()
+				if renewErr != nil || !renewed {
+					log.Printf("scheduled backup: distributed lease renewal failed; aborting this attempt: %v", renewErr)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	release := func() {
+		cancel()
+		<-done
+		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer releaseCancel()
+		if err := a.redisLimiter.ReleaseLease(releaseCtx, "scheduled-backup", token); err != nil {
+			log.Printf("scheduled backup: release distributed lease: %v", err)
+		}
+	}
+	return leaseCtx, release, true
+}
 
 // scheduledBackupRetryDue separates the last successful backup date from the last
 // attempt. Failures are retried after a bounded delay; success suppresses further
