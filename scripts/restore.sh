@@ -55,8 +55,10 @@ if [ "$CONFIRM" != "--yes" ]; then
  [ "$answer" = "RESTORE" ] || { echo "Restore cancelled."; exit 1; }
 fi
 
-echo "[1/5] Stopping the application and ensuring PostgreSQL is online..."
-docker compose stop app
+# Validate both archives before stopping the application or modifying the database.
+# Decryption and SHA-256 checks alone do not prove that the contained archives are
+# structurally readable. A failed preflight must leave the live app untouched.
+echo "[1/6] Ensuring PostgreSQL is online for non-destructive archive validation..."
 docker compose up -d db
 for attempt in $(seq 1 30); do
  if docker compose exec -T db pg_isready -U tgcard -d tgcard >/dev/null 2>&1; then break; fi
@@ -64,12 +66,25 @@ for attempt in $(seq 1 30); do
 done
 docker compose exec -T db pg_isready -U tgcard -d tgcard >/dev/null
 
-echo "[2/5] Restoring PostgreSQL database..."
+echo "[2/6] Validating PostgreSQL dump and application-data archive..."
+if ! docker compose exec -T db pg_restore --list < "$DB_ARCHIVE" >/dev/null; then
+ echo "PostgreSQL backup archive is invalid; application and database were not modified." >&2
+ exit 1
+fi
+if ! tar -tzf "$DATA_ARCHIVE" >/dev/null; then
+ echo "Application-data backup archive is invalid; application and database were not modified." >&2
+ exit 1
+fi
+
+echo "[3/6] Stopping the application..."
+docker compose stop app
+
+echo "[4/6] Restoring PostgreSQL database..."
 docker compose exec -T db pg_restore -U tgcard -d tgcard --clean --if-exists --no-owner < "$DB_ARCHIVE"
 
-echo "[3/5] Replacing /app/data volume contents..."
+echo "[5/6] Replacing /app/data volume contents..."
 docker compose run --rm --no-deps -T --name "tg-card-restore-$(date -u +%Y%m%dT%H%M%SZ)" --entrypoint sh app -c 'for item in /app/data/* /app/data/.[!.]* /app/data/..?*; do [ -e "$item" ] || continue; rm -rf "$item"; done; tar -xzf - -C /app/data' < "$DATA_ARCHIVE"
 
-echo "[4/5] Starting the application..."
+echo "[6/6] Starting the application..."
 docker compose up -d app
-echo "[5/5] Restore complete. Verify application health and recent orders before resuming operations."
+echo "Restore complete. Verify application health and recent orders before resuming operations."
